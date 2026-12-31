@@ -537,9 +537,9 @@ int main(int argc, char* argv[]) {
     /* Initialize NVAPI */
     status = NvAPI_Initialize();
     if (status != NVAPI_OK) {
-        NvAPI_ShortString errorStr;
+        NvAPI_ShortString errorStr = "NVIDIA driver not found";
         NvAPI_GetErrorMessage(status, errorStr);
-        printf("ERROR: Unable to initialize NVAPI: %s\n", errorStr);
+        printf("ERROR: Unable to initialize NVAPI: %s (code %d)\n", errorStr, (int)status);
         if (config.keyPressToExit) {
             printf("\nPress any key to exit...\n");
             getchar();
