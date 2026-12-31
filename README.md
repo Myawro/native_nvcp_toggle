@@ -12,11 +12,12 @@ A fast, native C implementation for toggling NVIDIA display color settings. Near
 
 ## Download
 
-Get the latest release from the [Releases](https://github.com/zifre/native_nvcp_toggle/releases) page.
+Get the latest release from the [Releases](https://github.com/Myawro/native_nvcp_toggle/releases) page.
 
 Download both files:
 - `native_nvcp_toggle.exe` - The executable
 - `native_nvcp_config.ini` - Configuration file
+- `list_displays.bat` - Optional helper that shows the display numbers
 
 Place them in the same folder.
 
@@ -33,7 +34,8 @@ Edit `native_nvcp_config.ini` to customize your display settings:
 
 ```ini
 # General
-toggleAllDisplays=false    # true = all displays, false = primary only
+display=primary            # primary, or a display number (1, 2, 3...) - see below
+toggleAllDisplays=false    # true = all displays (ignores "display"), false = only "display"
 keyPressToExit=false       # true = wait for keypress, false = exit immediately
 
 # NVIDIA settings (requires NVIDIA GPU)
@@ -46,6 +48,17 @@ contrast=0.5               # 0.0 to 1.0 (default 0.5)
 gamma=1.0                  # 0.5 to 3.0 (default 1.0)
 temperature=0              # -100 (cool/blue) to +100 (warm/yellow)
 ```
+
+### Choosing the display (multi-monitor setups)
+
+All settings (vibrance, hue and the gamma ramp) are always applied to one and the same display, selected with `display=` in the config:
+
+- `display=primary` - the Windows primary display (default)
+- `display=2` - a specific display (`\\.\DISPLAY2`); the full device name also works
+
+To find the number of your monitor, run `list_displays.bat` (or `native_nvcp_toggle.exe --list`). It prints every active display with its number, monitor name, resolution and position on the desktop. These numbers can differ from the ones shown in Windows display settings, so use the resolution/position to tell the monitors apart.
+
+If the selected display is not found (or is not connected to the NVIDIA GPU), nothing is changed and the list of available displays is printed instead.
 
 ## Requirements
 
@@ -61,7 +74,9 @@ If you want to build the project yourself:
 ### Prerequisites
 
 - Visual Studio 2019+ with C++ build tools
-- NVAPI SDK from [NVIDIA](https://developer.nvidia.com/nvapi)
+- NVAPI SDK from [NVIDIA](https://developer.nvidia.com/nvapi) (also available at https://github.com/NVIDIA/nvapi)
+
+Every push is also built automatically by GitHub Actions (see `.github/workflows/build.yml`); the result can be downloaded from the workflow run artifacts.
 
 ### Setup
 

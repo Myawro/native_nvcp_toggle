@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <math.h>
+#include <ctype.h>
 
 /* Include NVAPI */
 #include "nvapi/nvapi.h"
@@ -56,6 +58,7 @@ static PFNNVAPI_GPU_SETHUEANGLE pfnNvAPI_GPU_SetHUEAngle = NULL;
 /* Configuration */
 typedef struct {
     bool toggleAllDisplays;
+    char display[64];  /* "primary", a display number (2) or a device name (DISPLAY2) */
     bool keyPressToExit;
     int vibrance;
     int hue;
@@ -238,14 +241,9 @@ static bool SetHue(NvDisplayHandle hDisplay, int angle) {
  * Parse a simple config file (key=value format)
  */
 static bool LoadConfig(const char* filename, Config* config) {
-    FILE* f = fopen(filename, "r");
-    if (!f) {
-        printf("ERROR: Could not open config file: %s\n", filename);
-        return false;
-    }
-
-    /* Set defaults */
+    /* Set defaults (also used when the config file is missing) */
     config->toggleAllDisplays = false;
+    strcpy(config->display, "primary");
     config->keyPressToExit = true;
     config->vibrance = 80;
     config->hue = 7;
@@ -253,6 +251,12 @@ static bool LoadConfig(const char* filename, Config* config) {
     config->contrast = 0.65;
     config->gamma = 1.43;
     config->temperature = 0;
+
+    FILE* f = fopen(filename, "r");
+    if (!f) {
+        printf("ERROR: Could not open config file: %s\n", filename);
+        return false;
+    }
 
     char line[256];
     while (fgets(line, sizeof(line), f)) {
@@ -269,6 +273,9 @@ static bool LoadConfig(const char* filename, Config* config) {
 
             if (strcmp(k, "toggleAllDisplays") == 0) {
                 config->toggleAllDisplays = (strcmp(v, "true") == 0 || strcmp(v, "1") == 0);
+            } else if (strcmp(k, "display") == 0) {
+                strncpy(config->display, v, sizeof(config->display) - 1);
+                config->display[sizeof(config->display) - 1] = '\0';
             } else if (strcmp(k, "keyPressToExit") == 0) {
                 config->keyPressToExit = (strcmp(v, "true") == 0 || strcmp(v, "1") == 0);
             } else if (strcmp(k, "vibrance") == 0) {
@@ -295,22 +302,138 @@ static bool LoadConfig(const char* filename, Config* config) {
 }
 
 /*
- * Get a proper DC for gamma ramp control
+ * Create a DC bound to ONE specific display device (e.g. \\.\DISPLAY2).
+ * Returns NULL on failure - never falls back to another display, so the
+ * gamma ramp can not end up on a different monitor than vibrance/hue.
  */
-static HDC GetGammaRampDC(void) {
-    /* Try to get DC for the primary display device */
-    DISPLAY_DEVICEA dd;
-    dd.cb = sizeof(dd);
+static HDC CreateDisplayDC(const char* deviceName) {
+    HDC hdc = CreateDCA(NULL, deviceName, NULL, NULL);
+    if (!hdc) {
+        hdc = CreateDCA(deviceName, deviceName, NULL, NULL);
+    }
+    return hdc;
+}
 
-    for (DWORD i = 0; EnumDisplayDevicesA(NULL, i, &dd, 0); i++) {
-        if (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) {
-            HDC hdc = CreateDCA("DISPLAY", dd.DeviceName, NULL, NULL);
-            if (hdc) return hdc;
+/*
+ * Find the Windows device name (\\.\DISPLAYn) of the primary display
+ */
+static bool GetPrimaryDeviceName(char* outName, size_t outSize) {
+    DISPLAY_DEVICEA dd;
+
+    for (DWORD i = 0; ; i++) {
+        ZeroMemory(&dd, sizeof(dd));
+        dd.cb = sizeof(dd);
+        if (!EnumDisplayDevicesA(NULL, i, &dd, 0)) break;
+
+        if ((dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) &&
+            (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE)) {
+            snprintf(outName, outSize, "%s", dd.DeviceName);
+            return true;
         }
     }
+    return false;
+}
 
-    /* Fallback to screen DC */
-    return CreateDCA("DISPLAY", NULL, NULL, NULL);
+/*
+ * Check that a device name belongs to an active display and return its
+ * canonical spelling (as reported by Windows)
+ */
+static bool FindActiveDevice(const char* wanted, char* outName, size_t outSize) {
+    DISPLAY_DEVICEA dd;
+
+    for (DWORD i = 0; ; i++) {
+        ZeroMemory(&dd, sizeof(dd));
+        dd.cb = sizeof(dd);
+        if (!EnumDisplayDevicesA(NULL, i, &dd, 0)) break;
+
+        if ((dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) &&
+            _stricmp(dd.DeviceName, wanted) == 0) {
+            snprintf(outName, outSize, "%s", dd.DeviceName);
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * Resolve the "display" config value to a Windows device name.
+ * Accepted values:
+ *   primary        - the current Windows primary display
+ *   2              - display number, same as \\.\DISPLAY2
+ *   \\.\DISPLAY2   - full device name (DISPLAY2 also works)
+ */
+static bool ResolveTargetDevice(const char* setting, char* outName, size_t outSize) {
+    char wanted[64];
+
+    if (setting[0] == '\0' || _stricmp(setting, "primary") == 0) {
+        return GetPrimaryDeviceName(outName, outSize);
+    }
+
+    bool allDigits = true;
+    for (const char* c = setting; *c; c++) {
+        if (!isdigit((unsigned char)*c)) { allDigits = false; break; }
+    }
+
+    if (allDigits) {
+        snprintf(wanted, sizeof(wanted), "\\\\.\\DISPLAY%s", setting);
+    } else if (_strnicmp(setting, "DISPLAY", 7) == 0) {
+        snprintf(wanted, sizeof(wanted), "\\\\.\\%s", setting);
+    } else {
+        snprintf(wanted, sizeof(wanted), "%s", setting);
+    }
+
+    return FindActiveDevice(wanted, outName, outSize);
+}
+
+/*
+ * Print all active displays so the user can pick one for the config
+ */
+static void ListDisplays(void) {
+    DISPLAY_DEVICEA dd;
+
+    printf("Active displays:\n\n");
+
+    for (DWORD i = 0; ; i++) {
+        ZeroMemory(&dd, sizeof(dd));
+        dd.cb = sizeof(dd);
+        if (!EnumDisplayDevicesA(NULL, i, &dd, 0)) break;
+        if (!(dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) continue;
+
+        /* Monitor name */
+        DISPLAY_DEVICEA mon;
+        ZeroMemory(&mon, sizeof(mon));
+        mon.cb = sizeof(mon);
+        bool hasMonitor = EnumDisplayDevicesA(dd.DeviceName, 0, &mon, 0) != 0;
+
+        /* Resolution and position on the desktop */
+        DEVMODEA dm;
+        ZeroMemory(&dm, sizeof(dm));
+        dm.dmSize = sizeof(dm);
+        bool hasMode = EnumDisplaySettingsExA(dd.DeviceName, ENUM_CURRENT_SETTINGS, &dm, 0) != 0;
+
+        /* Is it driven by the NVIDIA GPU? */
+        NvDisplayHandle hNv = NULL;
+        bool isNvidia = NvAPI_GetAssociatedNvidiaDisplayHandle(dd.DeviceName, &hNv) == NVAPI_OK;
+
+        const char* number = dd.DeviceName;
+        while (*number && !isdigit((unsigned char)*number)) number++;
+
+        printf("  display=%s   (%s)%s\n", *number ? number : dd.DeviceName, dd.DeviceName,
+               (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) ? "   [PRIMARY]" : "");
+        printf("      Monitor:    %s\n", hasMonitor ? mon.DeviceString : "unknown");
+        if (hasMode) {
+            printf("      Resolution: %lux%lu @ %lu Hz\n",
+                   (unsigned long)dm.dmPelsWidth, (unsigned long)dm.dmPelsHeight,
+                   (unsigned long)dm.dmDisplayFrequency);
+            printf("      Position:   x=%ld, y=%ld\n",
+                   (long)dm.dmPosition.x, (long)dm.dmPosition.y);
+        }
+        printf("      Adapter:    %s%s\n\n", dd.DeviceString,
+               isNvidia ? "" : "   [not NVIDIA - can not be used]");
+    }
+
+    printf("Put the value into native_nvcp_config.ini, for example:  display=2\n");
+    printf("Use display=primary to always follow the Windows primary display.\n");
 }
 
 /*
@@ -360,22 +483,22 @@ static void ToggleDisplay(NvDisplayHandle hNvDisplay, HDC hdc, const Config* con
         printf("Brightness: %.2f  Contrast: %.2f  Gamma: %.2f\n",
                config->brightness, config->contrast, config->gamma);
 
-        SetVibrance(hNvDisplay, targetVibranceRaw);
-        SetHue(hNvDisplay, config->hue);
+        if (!SetVibrance(hNvDisplay, targetVibranceRaw)) printf("WARNING: Could not set vibrance\n");
+        if (!SetHue(hNvDisplay, config->hue)) printf("WARNING: Could not set hue\n");
 
         WORD ramp[3][256];
         BuildGammaRamp(ramp, config->brightness, config->contrast, config->gamma, config->temperature);
-        SetDeviceGammaRamp(hdc, ramp);
+        if (!SetDeviceGammaRamp(hdc, ramp)) printf("WARNING: Could not set gamma ramp\n");
     } else {
         /* Toggle OFF - reset to defaults */
         printf("Resetting to default settings...\n");
 
-        SetVibrance(hNvDisplay, defaultVibranceRaw);
-        SetHue(hNvDisplay, DEFAULT_HUE);
+        if (!SetVibrance(hNvDisplay, defaultVibranceRaw)) printf("WARNING: Could not reset vibrance\n");
+        if (!SetHue(hNvDisplay, DEFAULT_HUE)) printf("WARNING: Could not reset hue\n");
 
         WORD ramp[3][256];
         BuildGammaRamp(ramp, DEFAULT_BRIGHTNESS, DEFAULT_CONTRAST, DEFAULT_GAMMA, 0);
-        SetDeviceGammaRamp(hdc, ramp);
+        if (!SetDeviceGammaRamp(hdc, ramp)) printf("WARNING: Could not reset gamma ramp\n");
     }
 }
 
@@ -385,6 +508,14 @@ static void ToggleDisplay(NvDisplayHandle hNvDisplay, HDC hdc, const Config* con
 int main(int argc, char* argv[]) {
     Config config;
     NvAPI_Status status;
+    bool listOnly = false;
+
+    for (int i = 1; i < argc; i++) {
+        if (_stricmp(argv[i], "--list") == 0 || _stricmp(argv[i], "-l") == 0 ||
+            _stricmp(argv[i], "/list") == 0) {
+            listOnly = true;
+        }
+    }
 
     /* Determine config file path */
     char configPath[MAX_PATH];
@@ -421,6 +552,19 @@ int main(int argc, char* argv[]) {
         printf("WARNING: DVC/HUE control may not work\n");
     }
 
+    /* "--list" prints the available displays and exits without changing anything */
+    if (listOnly) {
+        ListDisplays();
+        NvAPI_Unload();
+        return 0;
+    }
+
+    /*
+     * Every setting (vibrance, hue and gamma ramp) is applied through the SAME
+     * Windows device name (\\.\DISPLAYn). The NVIDIA handle and the GDI DC are
+     * both derived from that one name, so the filters can never be split
+     * between two monitors.
+     */
     if (config.toggleAllDisplays) {
         printf("Toggling all displays...\n\n");
 
@@ -429,30 +573,48 @@ int main(int argc, char* argv[]) {
         for (int i = 0; NvAPI_EnumNvidiaDisplayHandle(i, &hDisplay) == NVAPI_OK; i++) {
             NvAPI_ShortString displayName;
             if (NvAPI_GetAssociatedNvidiaDisplayName(hDisplay, displayName) != NVAPI_OK) {
-                snprintf(displayName, sizeof(displayName), "Display %d", i);
+                printf("WARNING: Could not get the name of NVIDIA display %d, skipping\n\n", i);
+                continue;
             }
 
-            /* Get DC for this display */
-            HDC hdc = CreateDCA("DISPLAY", displayName, NULL, NULL);
+            /* Get DC for exactly this display */
+            HDC hdc = CreateDisplayDC(displayName);
             if (!hdc) {
-                hdc = GetDC(NULL); /* Fallback to primary */
+                printf("WARNING: Could not open display %s, skipping\n\n", displayName);
+                continue;
             }
 
             ToggleDisplay(hDisplay, hdc, &config, displayName);
-
-            if (hdc != GetDC(NULL)) {
-                DeleteDC(hdc);
-            }
+            DeleteDC(hdc);
             printf("\n");
         }
     } else {
-        printf("Toggling primary display...\n\n");
+        char deviceName[64];
+        NvDisplayHandle hDisplay = NULL;
+        HDC hdc = NULL;
+        bool ok = true;
 
-        /* Get primary display */
-        NvDisplayHandle hDisplay;
-        status = NvAPI_EnumNvidiaDisplayHandle(0, &hDisplay);
-        if (status != NVAPI_OK) {
-            printf("ERROR: No NVIDIA display found\n");
+        if (!ResolveTargetDevice(config.display, deviceName, sizeof(deviceName))) {
+            printf("ERROR: Display \"%s\" from the config was not found or is not active\n\n", config.display);
+            ok = false;
+        }
+
+        if (ok && NvAPI_GetAssociatedNvidiaDisplayHandle(deviceName, &hDisplay) != NVAPI_OK) {
+            printf("ERROR: Display %s is not connected to the NVIDIA GPU\n\n", deviceName);
+            ok = false;
+        }
+
+        if (ok) {
+            hdc = CreateDisplayDC(deviceName);
+            if (!hdc) {
+                printf("ERROR: Could not open display %s\n\n", deviceName);
+                ok = false;
+            }
+        }
+
+        if (!ok) {
+            /* Nothing was changed - show what can be selected instead */
+            ListDisplays();
             NvAPI_Unload();
             if (config.keyPressToExit) {
                 printf("\nPress any key to exit...\n");
@@ -461,13 +623,9 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
-        NvAPI_ShortString displayName;
-        if (NvAPI_GetAssociatedNvidiaDisplayName(hDisplay, displayName) != NVAPI_OK) {
-            strcpy(displayName, "Primary Display");
-        }
+        printf("Toggling display %s (display=%s)...\n\n", deviceName, config.display);
 
-        HDC hdc = GetGammaRampDC();
-        ToggleDisplay(hDisplay, hdc, &config, displayName);
+        ToggleDisplay(hDisplay, hdc, &config, deviceName);
         DeleteDC(hdc);
     }
 
