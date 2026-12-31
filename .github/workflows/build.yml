@@ -39,6 +39,7 @@ jobs:
           copy native_nvcp_config.ini dist\
           copy list_displays.bat dist\
           copy README.md dist\
+          copy README.ru.md dist\
           copy LICENSE dist\
 
       - uses: actions/upload-artifact@v4

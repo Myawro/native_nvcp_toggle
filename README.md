@@ -1,5 +1,7 @@
 # Native NVCP Toggle
 
+**English** | [Русский](README.ru.md)
+
 A fast, native C implementation for toggling NVIDIA display color settings. Near-instant execution with no runtime dependencies.
 
 ## Features
@@ -14,12 +16,10 @@ A fast, native C implementation for toggling NVIDIA display color settings. Near
 
 Get the latest release from the [Releases](https://github.com/Myawro/native_nvcp_toggle/releases) page.
 
-Download both files:
+Download `native_nvcp_toggle.zip` and extract it into one folder. It contains:
 - `native_nvcp_toggle.exe` - The executable
 - `native_nvcp_config.ini` - Configuration file
 - `list_displays.bat` - Optional helper that shows the display numbers
-
-Place them in the same folder.
 
 ## Usage
 
