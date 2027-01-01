@@ -116,6 +116,11 @@ native_nvcp_toggle/
 - Gamma ramp settings are applied via Windows GDI, not NVIDIA Control Panel
 - The toggle detects state by comparing current values against defaults (vibrance=50%, hue=0, linear gamma)
 
+## Credits
+
+- [zifre](https://github.com/zifre) - original author ([zifre/native_nvcp_toggle](https://github.com/zifre/native_nvcp_toggle))
+- [DocPaint](https://github.com/DocPaint) - this fork: monitor selection and the multi-monitor fix
+
 ## License
 
 MIT License

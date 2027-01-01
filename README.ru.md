@@ -114,6 +114,11 @@ native_nvcp_toggle/
 - Гамма-кривая применяется через Windows GDI, а не через панель управления NVIDIA
 - Состояние переключателя определяется сравнением текущих значений со стандартными (vibrance=50%, hue=0, линейная гамма)
 
+## Авторы
+
+- [zifre](https://github.com/zifre) - автор оригинала ([zifre/native_nvcp_toggle](https://github.com/zifre/native_nvcp_toggle))
+- [DocPaint](https://github.com/DocPaint) - этот форк: выбор монитора и исправление для нескольких мониторов
+
 ## Лицензия
 
 MIT License
